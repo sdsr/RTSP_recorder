@@ -11,7 +11,7 @@ import unittest
 
 
 HERE = Path(__file__).resolve().parent
-LAUNCHERS = ("실행.sh", "브라우저실행.sh", "실행_GUI.sh")
+LAUNCHERS = ("run.sh", "run_browser.sh", "run_gui.sh")
 
 
 @unittest.skipUnless(sys.platform == "linux", "Linux shell and file permission checks")
@@ -45,7 +45,7 @@ class LaunchScriptTests(unittest.TestCase):
         binary.chmod(0o644)
         return binary
 
-    def launch(self, name="실행.sh", args=(), env=None):
+    def launch(self, name="run.sh", args=(), env=None):
         return subprocess.run(["/bin/sh", str(self.folder / name), *args], cwd=self.root,
                               env=env or self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=True, timeout=10)
@@ -70,7 +70,7 @@ class LaunchScriptTests(unittest.TestCase):
         original = b'{ "custom_camera": "USER_SETTING", "segment_minutes": 60 }\n'
         self.config.write_bytes(original)
         self.config.chmod(0o644)
-        for name, mode in (("실행.sh", "--ui"), ("브라우저실행.sh", "--ui"), ("실행_GUI.sh", "--gui")):
+        for name, mode in (("run.sh", "--ui"), ("run_browser.sh", "--ui"), ("run_gui.sh", "--gui")):
             with self.subTest(launcher=name):
                 result = self.launch(name, ("--ui-port", "8767"))
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -81,7 +81,7 @@ class LaunchScriptTests(unittest.TestCase):
 
     def test_gui_and_browser_aliases_initialize_missing_config_and_ffmpeg(self):
         binary = self.bundle()
-        for name, mode in (("브라우저실행.sh", "--ui"), ("실행_GUI.sh", "--gui")):
+        for name, mode in (("run_browser.sh", "--ui"), ("run_gui.sh", "--gui")):
             with self.subTest(launcher=name):
                 if self.config.exists():
                     self.config.unlink()
@@ -108,7 +108,7 @@ class LaunchScriptTests(unittest.TestCase):
         self.config.symlink_to(victim)
         result = self.launch()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("심볼릭 링크", result.stderr)
+        self.assertIn("recording.json is a symbolic link", result.stderr)
         self.assertTrue(self.config.is_symlink())
         self.assertEqual(victim.read_bytes(), b'{"keep":"UNCHANGED"}\n')
         self.assertEqual(stat.S_IMODE(victim.stat().st_mode), 0o640)
@@ -128,6 +128,7 @@ class LaunchScriptTests(unittest.TestCase):
         os.mkfifo(self.config)
         result = self.launch()
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("recording.json must be a regular file", result.stderr)
         self.assertTrue(stat.S_ISFIFO(self.config.stat().st_mode))
         self.assertFalse(self.capture.exists())
 
@@ -136,7 +137,7 @@ class LaunchScriptTests(unittest.TestCase):
         self.template.write_bytes(b'{"not_finished":')
         result = self.launch()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("JSON", result.stderr)
+        self.assertIn("configuration template contains valid UTF-8 JSON", result.stderr)
         self.assertFalse(self.config.exists())
         self.assertFalse(self.capture.exists())
         self.assertEqual(list(self.folder.glob(".recorder-init-*")), [])
@@ -146,7 +147,7 @@ class LaunchScriptTests(unittest.TestCase):
         processes = []
         for index in range(4):
             env = dict(self.env, RTSP_LAUNCH_TEST_CAPTURE=str(self.root / ("capture%d.json" % index)))
-            processes.append(subprocess.Popen(["/bin/sh", str(self.folder / "실행.sh")], cwd=self.root,
+            processes.append(subprocess.Popen(["/bin/sh", str(self.folder / "run.sh")], cwd=self.root,
                                               env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
         try:
             for process in processes:
@@ -169,7 +170,8 @@ class LaunchScriptTests(unittest.TestCase):
         empty_path.mkdir()
         result = self.launch(env=dict(self.env, PATH=str(empty_path)))
         self.assertEqual(result.returncode, 1)
-        self.assertIn("Python 3", result.stderr)
+        self.assertIn("Python 3 is required", result.stderr)
+        self.assertIn("sudo apt install python3", result.stderr)
         self.assertFalse(self.capture.exists())
 
 

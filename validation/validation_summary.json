@@ -1,7 +1,7 @@
 {
-  "version": "2026-11-20-v2.6",
-  "validation_date_kst": "2026-11-20",
-  "environment": "Ubuntu 26.04 x86_64, Python 3.14, Tk 8.6; native Linux temporary filesystem",
+  "version": "2026-11-24-v2.7",
+  "validation_date_kst": "2026-11-24",
+  "environment": "Ubuntu 26.04 LTS x86_64, Python 3.14.4, Tcl/Tk 8.6.17 (WSLg), native Linux temporary filesystem",
   "unit_tests": {
     "run": 550,
     "failures": 0,
@@ -9,18 +9,20 @@
     "skipped": 0
   },
   "actual_tk_tests_enabled": true,
-  "first_launch_blank_camera_account_region": true,
-  "unconfigured_recording_blocked": true,
+  "elapsed_seconds": 21.13,
+  "recorder_sha256": "560ef68af95d16941e9e1c2597eb0da6e1c079e34b1559534ed8dfe9454fc9d0",
+  "launchers": [
+    "run.sh",
+    "run_browser.sh",
+    "run_gui.sh"
+  ],
+  "launch_locale": "C",
+  "all_zip_paths_ascii": true,
+  "browser_launch_http_status": 200,
   "existing_config_bytes_preserved": true,
-  "legacy_split_mode_preserved": true,
-  "bundled_ffmpeg_config_check_passed_after_manual_registration": true,
   "camera_connection_attempted": false,
   "switch_connection_attempted": false,
   "real_camera_recording_retested": false,
   "system_service_changed": false,
-  "network_configuration_changed": false,
-  "elapsed_seconds": 25.48,
-  "recorder_sha256": "493edf389249cd7a2a1322440ad564441a961a411486ddd68c8de44057f99b08",
-  "hub_hardware_tests": "mocked",
-  "networkmanager_profile_applied": false
+  "network_configuration_changed": false
 }

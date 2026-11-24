@@ -9,10 +9,10 @@ RTSP Recorder v2.4 · 2026-11-17
 압축을 푼 `RTSP_recorder` 폴더에서 실행합니다.
 
 ```bash
-bash 실행.sh
+bash run.sh
 ```
 
-브라우저 대신 별도 데스크톱 창은 `bash 실행_GUI.sh`로 실행하며 `python3-tk`가 필요합니다.
+브라우저 대신 별도 데스크톱 창은 `bash run_gui.sh`로 실행하며 `python3-tk`가 필요합니다.
 
 새 설치에는 특정 카메라 IP·아이디·비밀번호·날씨 지역이 들어 있지 않습니다. 기존 `recording.json`이 없다면 카메라 목록이 비어 있는 파일을 만들고 **장비 설정**을 먼저 엽니다.
 

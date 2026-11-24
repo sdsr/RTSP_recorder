@@ -3,7 +3,7 @@
 set -eu
 umask 077
 if ! command -v python3 >/dev/null 2>&1; then
-    printf '%s\n' 'Python 3이 필요합니다. Ubuntu: sudo apt install python3' >&2
+    printf '%s\n' 'Python 3 is required. On Ubuntu, install it with: sudo apt install python3' >&2
     exit 1
 fi
 RECORDER_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -26,11 +26,11 @@ template = folder / "recording.portable.example.json"
 temporary = None
 try:
     if config.is_symlink():
-        raise ValueError("recording.json이 심볼릭 링크입니다. 일반 설정 파일을 사용하세요.")
+        raise ValueError("recording.json is a symbolic link. Use a regular configuration file.")
     if not config.exists() and template.is_file():
         content = template.read_bytes()
         if not isinstance(json.loads(content.decode("utf-8-sig")), dict):
-            raise ValueError("기본 설정 예제는 JSON 객체여야 합니다.")
+            raise ValueError("The configuration template must contain a JSON object.")
         # Publish a complete private file atomically, without replacing settings
         # another launcher may have created while this one was preparing them.
         with tempfile.NamedTemporaryFile(dir=str(folder), prefix=".recorder-init-", delete=False) as handle:
@@ -48,7 +48,7 @@ try:
         try:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode):
-                raise ValueError("recording.json은 일반 설정 파일이어야 합니다.")
+                raise ValueError("recording.json must be a regular file.")
             if stat.S_IMODE(info.st_mode) != 0o600:
                 os.fchmod(fd, 0o600)
         finally:
@@ -64,10 +64,10 @@ try:
             os.close(fd)
 except (OSError, ValueError, UnicodeError) as exc:
     if isinstance(exc, (json.JSONDecodeError, UnicodeError)):
-        message = "기본 설정 예제의 JSON 형식을 확인하세요."
+        message = "Check that the configuration template contains valid UTF-8 JSON."
     else:
         message = str(exc)
-    print("녹화 도구를 준비하지 못했습니다: " + message, file=sys.stderr)
+    print("Could not start RTSP Recorder: " + message, file=sys.stderr)
     sys.exit(1)
 finally:
     if temporary is not None:

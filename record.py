@@ -10810,9 +10810,9 @@ def main(argv=None):
                 raise ValueError("--record-camera requires --record-minutes")
             if any((args.gui, args.ui, args.ui_autostart, args.install, args.uninstall, args.print_unit,
                     args.init_config, args.desktop_install, args.camera_profiles, args.apply_camera_profiles)):
-                raise ValueError("개별 녹화는 웹 화면의 '한 번만 녹화 → 녹화 대상'에서 선택하세요. "
-                                 "명령줄에서는 실행.sh 대신 python3 record.py --config recording.json "
-                                 "--record-minutes 1 --record-camera 카메라명으로 실행하세요.")
+                raise ValueError("Select a camera under Record once in the web UI, or run "
+                                 "python3 record.py --config recording.json "
+                                 "--record-minutes 1 --record-camera CAMERA_NAME")
         if args.apply_camera_profiles and not args.camera_profiles:
             raise ValueError("--apply-camera-profiles에는 --camera-profiles 카메라명이 필요합니다.")
         if args.camera_profiles:

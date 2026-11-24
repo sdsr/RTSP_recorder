@@ -10,7 +10,7 @@ import zipfile
 
 
 def release_files(root):
-    names = {'.gitattributes', '.gitignore', 'README.md', '시작안내.txt', 'ui.html',
+    names = {'.gitattributes', '.gitignore', 'README.md', 'START_HERE.txt', 'ui.html',
              'weather_regions.json', 'recording.example.ini', 'recording.example.json',
              'recording.weather.example.json', 'recording.portable.example.json', 'bin/ffmpeg'}
     for pattern in ('*.py', '*.sh', 'components/*.py', 'tools/*.py', 'tools/*.sh',
@@ -23,6 +23,8 @@ def release_files(root):
             names.add(report)
     paths = []
     for name in sorted(names):
+        if not name.isascii():
+            raise ValueError('Release paths must use ASCII characters: ' + name)
         path = root / name
         if path.is_symlink() or not path.is_file():
             raise ValueError('Release file must be a regular file: ' + name)
@@ -32,7 +34,7 @@ def release_files(root):
 
 def package(root, output, version):
     if not re.fullmatch(r'\d{4}-\d{2}-\d{2}-v\d+(?:\.\d+)*', version):
-        raise ValueError('Version must look like 2026-11-20-v2.6')
+        raise ValueError('Version must look like 2026-11-24-v2.7')
     template = json.loads((root / 'recording.portable.example.json').read_text(encoding='utf-8'))
     if template.get('cameras') != []:
         raise ValueError('The first-run template must not include any camera address or account')
@@ -75,7 +77,7 @@ def package(root, output, version):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', default='2026-11-20-v2.6')
+    parser.add_argument('--version', default='2026-11-24-v2.7')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]

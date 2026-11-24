@@ -1,11 +1,18 @@
-RTSP 카메라 녹화 - Linux x86_64 / v2.6 / 2026-11-20
+RTSP Recorder - Linux x86_64 / v2.7 / 2026-11-24
+
+From the folder where you extracted the ZIP, run:
+  cd RTSP_recorder
+  bash run.sh
+
+For the desktop window, use bash run_gui.sh (requires python3-tk).
+To open the browser explicitly, use bash run_browser.sh.
 
 처음 사용하는 경우
 1. ZIP을 원하는 새 폴더에 풉니다. bin/ffmpeg를 포함한 폴더 구조를 유지하세요.
 2. RTSP_recorder 폴더에서 터미널을 열고 실행합니다.
-   bash 실행.sh
-   같은 브라우저 화면: bash 브라우저실행.sh
-   별도 데스크톱 창: bash 실행_GUI.sh (python3-tk 필요)
+   bash run.sh
+   같은 브라우저 화면: bash run_browser.sh
+   별도 데스크톱 창: bash run_gui.sh (python3-tk 필요)
 3. 처음에는 카메라 IP·계정·비밀번호·날씨 지역이 비어 있습니다.
    장비 설정에서 실제 카메라를 직접 등록하거나 운영 setup.ini를 선택하세요.
    admin이나 특정 IP를 자동으로 넣지 않습니다. 인증 없는 카메라는 계정을 비워 둘 수 있습니다.
@@ -63,7 +70,7 @@ RTSP 카메라 녹화 - Linux x86_64 / v2.6 / 2026-11-20
 - 허브의 카메라 포트 표시는 기존 ARP 캐시와 MAC 학습표 대조입니다. STALE은 과거 캐시이며 새 응답 확인이 아닙니다.
   중복·광·업링크·ED 경로는 확정하지 않고, 포트를 자동 등록·제어하지 않습니다. PoE 제어도 아닙니다.
 - 코드 업데이트로 실제 카메라 설정을 바꾸지 않습니다. .camera-admin-backups 백업은 외부에 공유하지 마세요.
-- 자세한 순서: manual/카메라_IP_계정_초기등록_사용안내.md
+- 자세한 순서: manual/camera_setup.md
 
 계속 제공되는 기능
 - 실시간 · 프로필: H.264 실시간 보기, 지원 Wisenet 카메라 HD/4K 프로필 조회·설정.
@@ -85,11 +92,11 @@ RTSP 카메라 녹화 - Linux x86_64 / v2.6 / 2026-11-20
 - Python 3.8 이상, Linux x86_64, 동봉 녹화용 FFmpeg는 glibc 2.35 이상 필요
 - ARM 등 다른 환경에는 해당 장비용 FFmpeg를 준비하세요.
 - 브라우저는 Tk 없이 사용합니다. 별도 창이 필요하면: sudo apt install python3-tk
-- 포트가 사용 중이면: bash 실행.sh --ui-port 8766
+- 포트가 사용 중이면: bash run.sh --ui-port 8766
 - 브라우저 탭만 닫아도 녹화는 계속됩니다. 실행 터미널은 유지해야 합니다.
 - 데스크톱 창을 닫으면 확인 후 해당 창에서 시작한 녹화를 정상 종료합니다.
 
-최신 안내: README.md / manual/카메라_IP_계정_초기등록_사용안내.md
-기존 첫 설정·녹화·사진·허브 안내: manual/전체구간_사진_허브_첫설정_사용안내.md
+최신 안내: README.md / manual/camera_setup.md
+기존 첫 설정·녹화·사진·허브 안내: manual/recording_and_switch_setup.md
 이전 HTML·PDF는 공통 절차 참고용이며 초기값·녹화 방식·화면이 현재 버전과 다를 수 있습니다.
 실제 카메라·허브 연결 및 지원 기능은 적용할 현장에서 확인하세요.
