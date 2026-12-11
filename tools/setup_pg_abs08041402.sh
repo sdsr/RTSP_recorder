@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 cd ~/RTSP_recorder && python3 - <<'CAMERA_SETUP_PY'
 import getpass
+import errno
 import hashlib
 import http.client
+import socket
+import ssl
 import time
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -22,6 +25,26 @@ def ask(text):
         if not answer:
             raise SystemExit('터미널 입력이 종료되었습니다.')
         return answer.strip()
+
+
+def connection_lost(error):
+    # record.py wraps HTTPS transport failures, and can wrap them again to
+    # report the backup path after a write. Keep auth/model/backup errors fatal.
+    offline = {errno.EHOSTUNREACH, errno.ENETUNREACH, errno.ENETDOWN,
+               errno.ETIMEDOUT, errno.EPIPE, errno.ECONNRESET,
+               errno.ECONNABORTED, errno.ECONNREFUSED}
+    if hasattr(errno, 'EHOSTDOWN'):
+        offline.add(errno.EHOSTDOWN)
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        if isinstance(error, (TimeoutError, socket.timeout, ConnectionError, ssl.SSLEOFError,
+                              http.client.IncompleteRead)):
+            return True
+        if isinstance(error, OSError) and error.errno in offline:
+            return True
+        error = error.__cause__ or error.__context__
+    return False
 
 
 class Lens:
@@ -146,6 +169,8 @@ def main():
         if state.get('error') or state.get('running') or state.get('external_running') or state.get('active_cameras'):
             raise ValueError('녹화·예약 대기를 중지하고 녹화기 설정 상태를 확인하세요.')
     completed = []
+    offline = []
+    incomplete = []
     try:
         check_idle()
         password = getpass.getpass('카메라 4대의 공통 admin 비밀번호: ')
@@ -163,7 +188,14 @@ def main():
         for (ip,direction), camera in zip(TARGETS,cameras):
             print('\n[%s / %s] https://%s' % (direction, ip, ip), flush=True)
             check_idle()
-            plan = manager.plan(camera.name, default_profile4=True)
+            try:
+                plan = manager.plan(camera.name, default_profile4=True)
+            except (r.CameraProfileError, OSError, http.client.HTTPException) as exc:
+                if not connection_lost(exc):
+                    raise
+                offline.append(ip)
+                print(f'{ip} 연결 실패 · 건너뜀', flush=True)
+                continue
             entry = manager.plans[plan['token']]
             identity = entry['snapshot']['identity']
             model = identity.get('Model') or plan['model']
@@ -171,7 +203,14 @@ def main():
                 raise ValueError('모델 불일치: '+str(model))
             print(model, '· 장비', identity.get('SerialNumber') or identity.get('ConnectedMACAddress'))
             print('2번 HD 720p/15fps · 4번 4K/30fps · H.264 · 기본 4번')
-            result = manager.apply(plan['token'])
+            try:
+                result = manager.apply(plan['token'])
+            except (r.CameraProfileError, OSError, http.client.HTTPException) as exc:
+                if not connection_lost(exc):
+                    raise
+                incomplete.append(ip)
+                print(f'{ip} 프로필 적용 중 연결 끊김 · 변경 결과 확인 필요: {exc}', flush=True)
+                continue
             completed.append(ip)
             print('프로필 재조회 확인. 백업:',result['backup'])
             check_idle()
@@ -180,14 +219,24 @@ def main():
                     print(set_recorder_4k(ctl, ip))
                 except (ValueError, OSError, http.client.HTTPException) as exc:
                     print('녹화 경로 변경 확인 필요:', exc)
+                    if connection_lost(exc):
+                        incomplete.append(ip)
+                        continue
             try:
                 print(ip, Lens(entry['client']).zoom_then_focus())
             except (ValueError, OSError, http.client.HTTPException) as exc:
                 print(ip, '렌즈 결과 확인 필요:', exc)
-        print('\n프로필 적용 확인:', ', '.join(completed) or '없음')
+                if connection_lost(exc):
+                    incomplete.append(ip)
+        if not completed or incomplete:
+            raise SystemExit(1)
     except (OSError,ValueError,http.client.HTTPException) as exc:
-        raise SystemExit('중단: %s\n프로필 적용을 확인한 IP: %s' % (exc, ', '.join(completed) or '없음'))
+        raise SystemExit('중단: %s' % exc)
     finally:
+        if completed or offline or incomplete:
+            print('\n프로필 적용 확인:', ', '.join(completed) or '없음')
+            print('연결 실패로 건너뜀:', ', '.join(offline) or '없음')
+            print('작업 중 연결 끊김 · 확인 필요:', ', '.join(incomplete) or '없음')
         ctl.close()
 
 main()

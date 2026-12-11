@@ -12,7 +12,8 @@ import zipfile
 def release_files(root):
     names = {'.gitattributes', '.gitignore', 'README.md', 'START_HERE.txt', 'ui.html',
              'weather_regions.json', 'recording.example.ini', 'recording.example.json',
-             'recording.weather.example.json', 'recording.portable.example.json', 'bin/ffmpeg'}
+             'recording.weather.example.json', 'recording.portable.example.json', 'bin/ffmpeg',
+             'manual/setup_pg_abs08041402_paste.txt'}
     for pattern in ('*.py', '*.sh', 'components/*.py', 'tools/*.py', 'tools/*.sh',
                     'manual/*.html', 'manual/*.pdf', 'manual/*.md', 'third_party/ffmpeg/*'):
         names.update(path.relative_to(root).as_posix() for path in root.glob(pattern) if path.is_file())
