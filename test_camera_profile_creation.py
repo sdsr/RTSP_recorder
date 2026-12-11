@@ -13,6 +13,7 @@ class StrictCreationCamera(FakeCamera):
         self.drop_add = False
         self.add_error = None
         self.return_profile = '4'
+        self.creation_defaults = None
 
     def client(self, url):
         client = super().client(url)
@@ -26,6 +27,8 @@ class StrictCreationCamera(FakeCamera):
                     self.writes.append(copy.deepcopy(params))
                     return self.add_error or 'OK'
                 reply = original_get(path, params)
+                if self.creation_defaults is not None:
+                    self.profiles[params['Profile']].update(self.creation_defaults)
                 if self.return_profile is not None:
                     return 'Profile=' + self.return_profile + '\nOK'
                 return reply
@@ -145,8 +148,113 @@ class ProfileCreationTests(ProfileFixture):
         self.assertEqual(len(self.camera.writes), 1)
         self.assertEqual(self.camera.policy['Channel.0.DefaultProfile'], '2')
 
+    def test_reported_4k30_gov30_profile_is_not_reconfigured(self):
+        # Relevant values from the 2026-12-11 field response. 4K/30 is already
+        # correct; GOP=30 is not part of the user's requested preset.
+        self.camera.profiles['4'] = {
+            'Name': '4K', 'EncodingType': 'H264', 'Resolution': '3840x2160',
+            'FrameRate': '30', 'Bitrate': '8192', 'H264.GOVLength': '30',
+            'H264.Profile': 'High', 'H264.SmartCodecEnable': 'False',
+            'H264.DynamicFPSEnable': 'False', 'H264.DynamicGOVEnable': 'False',
+            'H264.DynamicGOVLength': '240', 'IsFixedProfile': 'False'}
+        original_four = copy.deepcopy(self.camera.profiles['4'])
+        plan = self.plan()
+        self.assertEqual([change['profile'] for change in plan['changes']], ['2'])
+        self.manager.apply(plan['token'])
+        self.assertEqual(self.camera.profiles['4'], original_four)
+        self.assertEqual(self.camera.writes, [
+            {'msubmenu': 'videoprofile', 'action': 'update', 'Channel': '0',
+             'Profile': '2', 'Resolution': '1280x720', 'FrameRate': '15'},
+            {'msubmenu': 'videoprofilepolicy', 'action': 'set', 'Channel': '0', 'DefaultProfile': '4'}])
+        _, journal = self.journal()
+        self.assertEqual(journal['steps'][0]['requested_settings'],
+                         {'Resolution': '1280x720', 'FrameRate': '15'})
+
+    def test_new_profile_already_created_at_target_needs_no_update(self):
+        self.camera.creation_defaults = {'Resolution': '3840x2160', 'FrameRate': '30',
+                                         'Bitrate': '8192', 'H264.GOVLength': '30'}
+        self.manager.apply(self.plan()['token'])
+        self.assertEqual([(w['action'], w.get('Profile')) for w in self.camera.writes],
+                         [('add', '4'), ('update', '2'), ('set', None)])
+        self.assertEqual(self.camera.profiles['4']['H264.GOVLength'], '30')
+
+    def test_already_matching_profiles_keep_all_optional_encoder_controls(self):
+        self.camera.profiles['4'] = dict(self.camera.profiles['2'], Name='4K', IsFixedProfile='False',
+                                        **{'H264.GOVLength': '30'})
+        self.camera.profiles['2'].update(Resolution='1280x720', FrameRate='15',
+                                         **{'H264.GOVLength': '17', 'H264.DynamicGOVEnable': 'True'})
+        self.camera.policy['Channel.0.DefaultProfile'] = '4'
+        original = copy.deepcopy(self.camera.profiles)
+        plan = self.plan()
+        self.assertEqual(plan['changes'], [])
+        self.manager.apply(plan['token'])
+        self.assertEqual(self.camera.writes, [])
+        self.assertEqual(self.camera.profiles, original)
+
+    def test_preset_does_not_require_optional_bitrate_or_gov_controls(self):
+        snapshot = self.manager.read('cam1')
+        snapshot['capabilities']['parameters'] = ['EncodingType', 'Resolution', 'FrameRate', 'Name']
+        snapshot['capabilities'].update(bitrate=[], gov=[])
+        targets, _ = record._camera_profile_targets(snapshot)
+        self.assertEqual(set(targets['4']), {'EncodingType', 'Resolution', 'FrameRate', 'Name'})
+        self.assertEqual(set(targets['2']), {'EncodingType', 'Resolution', 'FrameRate'})
+
+    def test_different_initial_presets_converge_to_the_same_requested_result(self):
+        starts = (
+            ('H264', '3840x2160', '30', 'H265', '1920x1080', '10', '10'),
+            ('MJPEG', '640x480', '5', 'H264', '1280x720', '15', '1'),
+            ('H264', '1920x1080', '25', 'MJPEG', '640x480', '1', '2'),
+            ('H264', '1280x720', '15', 'H264', '3840x2160', '30', '4'),
+        )
+        for two_codec, two_res, two_fps, four_codec, four_res, four_fps, default in starts:
+            with self.subTest(initial=(two_codec, two_res, four_codec, four_res, default)):
+                self.camera = StrictCreationCamera()
+                self.camera.profiles['2'].update(EncodingType=two_codec, Resolution=two_res,
+                                                FrameRate=two_fps, IsFixedProfile='False')
+                self.camera.profiles['4'] = dict(self.camera.profiles['2'], Name='Existing-four',
+                    EncodingType=four_codec, Resolution=four_res, FrameRate=four_fps)
+                self.camera.profiles['10'] = dict(self.camera.profiles['2'], Name='Unrelated-ten')
+                self.camera.policy['Channel.0.DefaultProfile'] = default
+                untouched = {p: copy.deepcopy(self.camera.profiles[p]) for p in ('1', '3', '10')}
+                self.manager.apply(self.plan()['token'])
+                for pid, resolution, fps in (('2', '1280x720', '15'), ('4', '3840x2160', '30')):
+                    row = self.camera.profiles[pid]
+                    self.assertEqual((row['EncodingType'], row['Resolution'], row['FrameRate']),
+                                     ('H264', resolution, fps))
+                self.assertEqual(self.camera.policy['Channel.0.DefaultProfile'], '4')
+                for pid, original in untouched.items():
+                    self.assertEqual(self.camera.profiles[pid], original)
+                for write in self.camera.writes:
+                    if write['msubmenu'] == 'videoprofile':
+                        self.assertTrue(set(write) <= {'msubmenu', 'action', 'Channel', 'Profile',
+                                                       'EncodingType', 'Resolution', 'FrameRate'})
+
 
 class ProfileResponseTests(unittest.TestCase):
+    def test_standard_multiline_sunapi_code_and_details_are_decoded(self):
+        for status in (200, 400):
+            error = record._camera_profile_response_error(status,
+                'NG\r\nError Code: 608\r\nError Details:\r\nH264.DynamicGOVEnable PRIVATE_SECRET\r\n')
+            self.assertIn('CGI 608', str(error))
+            self.assertIn('지원하지 않는 기능', str(error))
+            self.assertIn('H264.DynamicGOVEnable', str(error))
+            self.assertNotIn('PRIVATE_', str(error))
+        error = record._camera_profile_response_error(200, 'Error Code: 604\nError Details:\nFrameRate')
+        self.assertIn('CGI 604', str(error))
+        self.assertIn('설정값 오류', str(error))
+
+    def test_standard_json_error_and_acknowledgement(self):
+        value = json.dumps({'Response': 'Fail', 'Error': {'Code': 613, 'Details': 'FrameRate PRIVATE_SECRET'}})
+        error = record._camera_profile_response_error(200, value)
+        self.assertIn('CGI 613', str(error))
+        self.assertIn('동시 설정 불가', str(error))
+        self.assertNotIn('PRIVATE_', str(error))
+        with self.assertRaisesRegex(record.CameraProfileError, 'CGI 613'):
+            record._camera_profile_write_ack(value)
+        record._camera_profile_write_ack('{"Response":"Success","Profile":4}', '4')
+        with self.assertRaisesRegex(record.CameraProfileError, '다른 프로필 번호'):
+            record._camera_profile_write_ack('{"Response":"Success","Profile":5}', '4')
+
     def test_http_and_cgi_rejection_include_only_allowlisted_details(self):
         for status in (200, 400, 403, 422, 500):
             error = record._camera_profile_response_error(status, 'NG [Invalid Value] H264.GOVLength PRIVATE_ERROR')

@@ -19,7 +19,7 @@ class CameraProfileError(ValueError):
     pass
 
 
-CAMERA_PROFILE_PRESET_VERSION = 2
+CAMERA_PROFILE_PRESET_VERSION = 3
 
 
 class _CameraProfileDiagnosticError(CameraProfileError):
@@ -27,9 +27,17 @@ class _CameraProfileDiagnosticError(CameraProfileError):
 
 
 def _camera_profile_response_error(status, text):
-    lines = [line.strip() for line in text[:4096].lstrip('\ufeff').splitlines()
-             if _cp_re.match(r'^\s*(?:NG\b|(?:Error|ErrorCode)\s*=)', line, _cp_re.I)]
-    if status == 200 and not lines:
+    text = text[:4096].lstrip('\ufeff')
+    lines = [line.strip() for line in text.splitlines()
+             if _cp_re.match(r'^\s*(?:NG\b|Error(?:\s*Code)?\s*[:=])', line, _cp_re.I)]
+    structured = None
+    try:
+        body = _cp_json.loads(text)
+        if isinstance(body, dict) and str(body.get('Response', '')).lower() == 'fail':
+            structured = body.get('Error') if isinstance(body.get('Error'), dict) else {}
+    except (ValueError, TypeError):
+        pass
+    if status == 200 and not lines and structured is None:
         return None
     parts = ['HTTP ' + str(status)]
     codes = ('InvalidParameter', 'InvalidValue', 'InvalidRequest', 'InvalidOperation',
@@ -39,20 +47,35 @@ def _camera_profile_response_error(status, text):
     fields = ('Profile', 'Name', 'EncodingType', 'Resolution', 'FrameRate', 'Bitrate',
               'H264.GOVLength', 'H264.SmartCodecEnable', 'H264.DynamicFPSEnable',
               'H264.DynamicGOVEnable', 'DefaultProfile', 'Channel')
+    meanings = {600: '지원하지 않는 메뉴', 601: '지원하지 않는 동작', 602: '설정 항목 불일치',
+                603: '필수 항목 누락', 604: '설정값 오류', 605: '목록 개수 한도',
+                606: '중복 값', 607: '장비 내부 오류', 608: '지원하지 않는 기능',
+                609: '권한 오류', 610: '다른 세션이 리소스 사용 중',
+                611: '파일 오류', 612: '설정 없음', 613: '동시 설정 불가',
+                614: '서비스 준비 안 됨', 615: '설정 적용 불가', 616: '설정 호환 안 됨'}
+    values = []
     for line in lines:
-        match = _cp_re.match(r'(?:NG\s*\[|(?:Error|ErrorCode)\s*=)\s*([^\]:,;]+)', line, _cp_re.I)
+        match = _cp_re.match(r'(?:NG\s*\[|Error(?:\s*Code)?\s*[:=])\s*([^\]:,;]+)', line, _cp_re.I)
         if match:
-            value = match[1].strip()
+            values.append(match[1].strip())
+    if structured is not None:
+        values.append(str(structured.get('Code', '')))
+    for value in values:
+        if value:
             normalized = _cp_re.sub(r'[\s_-]', '', value).lower()
             code = next((item for item in codes if item.lower() == normalized), None)
             if _cp_re.fullmatch(r'-?[0-9]{1,5}|0x[0-9a-fA-F]{1,4}', value):
                 code = value
             if code and ('CGI ' + code) not in parts:
                 parts.append('CGI ' + code)
-        for name in fields:
-            if name not in parts and _cp_re.search(r'(?<![\w.])' + _cp_re.escape(name) + r'(?![\w.])', line, _cp_re.I):
-                parts.append(name)
-    if lines and len(parts) == 1:
+                if code.isdecimal() and int(code) in meanings:
+                    parts.append(meanings[int(code)])
+    # Details can occupy the lines after "Error Details:". Extract field names
+    # only, never echo the response body, credentials or arbitrary error text.
+    for name in fields:
+        if name not in parts and _cp_re.search(r'(?<![\w.])' + _cp_re.escape(name) + r'(?![\w.])', text, _cp_re.I):
+            parts.append(name)
+    if (lines or structured is not None) and len(parts) == 1:
         parts.append('CGI 오류')
     return _CameraProfileDiagnosticError('카메라가 요청을 거부했습니다 (' + ', '.join(parts) + ').')
 
@@ -61,6 +84,14 @@ def _camera_profile_write_ack(text, expected_profile=None):
     error = _camera_profile_response_error(200, text)
     if error:
         raise error
+    try:
+        body = _cp_json.loads(text)
+    except (ValueError, TypeError):
+        body = None
+    if isinstance(body, dict) and str(body.get('Response', '')).lower() == 'success':
+        if expected_profile is not None and 'Profile' in body and str(body['Profile']) != expected_profile:
+            raise _CameraProfileDiagnosticError('카메라가 요청한 번호와 다른 프로필 번호를 반환했습니다. 후속 변경을 중단했습니다.')
+        return
     lines = [line.strip() for line in text.lstrip('\ufeff').splitlines()]
     if not any(line.lower() in ('ok', 'success', 'response=success') for line in lines):
         raise _CameraProfileDiagnosticError('카메라의 변경 요청 수락 응답을 확인하지 못했습니다.')
@@ -274,7 +305,7 @@ def _camera_profile_targets(snapshot):
             or not caps['fps'] or not caps['fps'][0] <= 15 <= 30 <= caps['fps'][1]
             or not caps['profile_range'] or not caps['profile_range'][0] <= 2 <= 4 <= caps['profile_range'][1]):
         raise CameraProfileError('이 카메라에서 H.264 프로파일 2·4와 HD 15fps·4K 30fps 지원을 확인하지 못했습니다.')
-    required = {'EncodingType', 'Resolution', 'FrameRate', 'Bitrate', 'H264.GOVLength'}
+    required = {'EncodingType', 'Resolution', 'FrameRate'}
     if not required.issubset(caps['parameters']):
         raise CameraProfileError('필요한 카메라 프로파일 변경 기능을 확인하지 못했습니다.')
     missing = [profile for profile in ('4', '2') if profile not in profiles]
@@ -288,22 +319,14 @@ def _camera_profile_targets(snapshot):
         raise CameraProfileError('카메라의 프로파일 개수 한도로 2·4번을 추가할 수 없습니다. 다른 프로파일은 삭제하지 않았습니다.')
     warnings = []
     targets = {}
-    for profile, resolution, fps, bitrate, gov in (('4', '3840x2160', '30', 8192, '60'), ('2', '1280x720', '15', 1024, '30')):
+    for profile, resolution, fps in (('4', '3840x2160', '30'), ('2', '1280x720', '15')):
         existing = profiles.get(profile, {})
         if existing.get('IsFixedProfile') == 'True' and existing.get('EncodingType') != 'H264':
             raise CameraProfileError(profile + '번이 다른 코덱의 고정 프로파일이어서 H.264로 변경할 수 없습니다.')
-        bounds = caps['bitrate']
-        if (len(bounds) != 2 or bounds[0] > bounds[1] or not caps['gov']
-                or not caps['gov'][0] <= int(gov) <= caps['gov'][1]):
-            raise CameraProfileError('프로파일의 비트레이트·GOV 지원 범위를 확인하지 못했습니다.')
-        # Only send the requested preset fields. Unrelated profiles and optional
-        # multicast/audio/view-mode fields must not become a configuration source.
-        target = dict(EncodingType='H264', Resolution=resolution, FrameRate=fps,
-                      Bitrate=str(max(bounds[0], min(bitrate, bounds[1]))))
-        target['H264.GOVLength'] = gov
-        for key in ('H264.SmartCodecEnable', 'H264.DynamicFPSEnable', 'H264.DynamicGOVEnable'):
-            if key in caps['parameters']:
-                target[key] = 'False'
+        # Only the requested codec, resolution and FPS are preset targets.
+        # The field camera already created 4K/30fps with GOV=30. Forcing GOV=60
+        # and other optional encoder fields triggered an unnecessary write.
+        target = dict(EncodingType='H264', Resolution=resolution, FrameRate=fps)
         if profile in missing:
             if 'Name' not in caps['parameters']:
                 raise CameraProfileError('새 프로파일의 이름 설정을 지원하지 않습니다.')
@@ -471,7 +494,9 @@ class CameraProfileManager:
                         step = {'profile': profile, 'action': 'update', 'attempted': True, 'verified': False}
                         journal['steps'].append(step)
                         _camera_private_json(journal_path, journal)
-                        settings = {key: value for key, value in wanted.items() if key != 'Name'}
+                        settings = {key: value for key, value in wanted.items()
+                                    if key != 'Name' and expected_profiles[profile].get(key) != value}
+                        step['requested_settings'] = settings
                         reply = client.get('/stw-cgi/media.cgi', dict(msubmenu='videoprofile', action='update', Channel='0', Profile=profile, **settings))
                         _camera_profile_write_ack(reply)
                         stage = '프로파일 영상 설정 검증'
