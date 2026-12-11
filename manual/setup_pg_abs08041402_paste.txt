@@ -258,6 +258,8 @@ def main():
         choice = ask('1 = 프로필·줌·초점, 2 = 1번 + 녹화 주소도 4번으로 변경, 3 = 줌·초점만, 그 외 = 종료:')
         if choice not in ('1', '2', '3'):
             return
+        if choice in ('1', '2') and getattr(r, 'CAMERA_PROFILE_PRESET_VERSION', 0) < 2:
+            raise ValueError('프로필 처리 수정본 record.py가 필요합니다. 설정 스크립트와 record.py를 함께 업데이트하세요. 줌·초점만은 3번으로 실행할 수 있습니다.')
         for (ip,direction), camera in zip(TARGETS,cameras):
             print('\n[%s / %s] https://%s' % (direction, ip, ip), flush=True)
             check_idle()

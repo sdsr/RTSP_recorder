@@ -150,8 +150,8 @@ class ProfileManagerTests(ProfileFixture):
         plan = self.plan()
         result = self.manager.apply(plan['token'])
         self.assertTrue(result['ok'])
-        self.assertEqual([w['action'] for w in self.camera.writes],['add','update','set'])
-        self.assertEqual([w.get('Profile') for w in self.camera.writes],['4','2',None])
+        self.assertEqual([w['action'] for w in self.camera.writes],['add','update','update','set'])
+        self.assertEqual([w.get('Profile') for w in self.camera.writes],['4','4','2',None])
         self.assertTrue(all(w['Channel']=='0' for w in self.camera.writes))
         self.assertEqual(self.camera.profiles['1'],original['1'])
         self.assertEqual(self.camera.profiles['3'],original['3'])
@@ -167,13 +167,13 @@ class ProfileManagerTests(ProfileFixture):
             self.assertEqual(path.parent.stat().st_mode & 0o777,0o700)
         with self.assertRaises(record.CameraProfileError):
             self.manager.apply(plan['token'])
-        self.assertEqual(len(self.camera.writes),3)
+        self.assertEqual(len(self.camera.writes),4)
 
     def test_profile_plan_can_leave_default_policy_unchanged(self):
         plan = self.manager.plan('cam1',default_profile4=False)
         self.manager.apply(plan['token'])
         self.assertEqual(self.camera.policy['Channel.0.DefaultProfile'],'2')
-        self.assertEqual(len(self.camera.writes),2)
+        self.assertEqual(len(self.camera.writes),3)
 
     def test_running_external_active_and_error_states_block_before_camera_writes(self):
         for state in ({'running':True},{'external_running':True},{'active_cameras':['cam1']},{'error':'bad configuration'}):

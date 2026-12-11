@@ -19,6 +19,56 @@ class CameraProfileError(ValueError):
     pass
 
 
+CAMERA_PROFILE_PRESET_VERSION = 2
+
+
+class _CameraProfileDiagnosticError(CameraProfileError):
+    """Locally formatted detail, with no arbitrary device response or credentials."""
+
+
+def _camera_profile_response_error(status, text):
+    lines = [line.strip() for line in text[:4096].lstrip('\ufeff').splitlines()
+             if _cp_re.match(r'^\s*(?:NG\b|(?:Error|ErrorCode)\s*=)', line, _cp_re.I)]
+    if status == 200 and not lines:
+        return None
+    parts = ['HTTP ' + str(status)]
+    codes = ('InvalidParameter', 'InvalidValue', 'InvalidRequest', 'InvalidOperation',
+             'MissingParameter', 'UnsupportedParameter', 'NotSupported', 'OutOfRange',
+             'BadRequest', 'PermissionDenied', 'Unauthorized', 'InternalError',
+             'AlreadyExists', 'DuplicateName', 'ResourceLimit')
+    fields = ('Profile', 'Name', 'EncodingType', 'Resolution', 'FrameRate', 'Bitrate',
+              'H264.GOVLength', 'H264.SmartCodecEnable', 'H264.DynamicFPSEnable',
+              'H264.DynamicGOVEnable', 'DefaultProfile', 'Channel')
+    for line in lines:
+        match = _cp_re.match(r'(?:NG\s*\[|(?:Error|ErrorCode)\s*=)\s*([^\]:,;]+)', line, _cp_re.I)
+        if match:
+            value = match[1].strip()
+            normalized = _cp_re.sub(r'[\s_-]', '', value).lower()
+            code = next((item for item in codes if item.lower() == normalized), None)
+            if _cp_re.fullmatch(r'-?[0-9]{1,5}|0x[0-9a-fA-F]{1,4}', value):
+                code = value
+            if code and ('CGI ' + code) not in parts:
+                parts.append('CGI ' + code)
+        for name in fields:
+            if name not in parts and _cp_re.search(r'(?<![\w.])' + _cp_re.escape(name) + r'(?![\w.])', line, _cp_re.I):
+                parts.append(name)
+    if lines and len(parts) == 1:
+        parts.append('CGI 오류')
+    return _CameraProfileDiagnosticError('카메라가 요청을 거부했습니다 (' + ', '.join(parts) + ').')
+
+
+def _camera_profile_write_ack(text, expected_profile=None):
+    error = _camera_profile_response_error(200, text)
+    if error:
+        raise error
+    lines = [line.strip() for line in text.lstrip('\ufeff').splitlines()]
+    if not any(line.lower() in ('ok', 'success', 'response=success') for line in lines):
+        raise _CameraProfileDiagnosticError('카메라의 변경 요청 수락 응답을 확인하지 못했습니다.')
+    ids = [_cp_re.fullmatch(r'(?:Channel\.0\.)?Profile=(\d+)', line) for line in lines]
+    if expected_profile is not None and any(match and match[1] != expected_profile for match in ids):
+        raise _CameraProfileDiagnosticError('카메라가 요청한 번호와 다른 프로필 번호를 반환했습니다. 후속 변경을 중단했습니다.')
+
+
 def _camera_digest_header(challenge, username, password, uri, nc=1, cnonce=None):
     """Digest auth, including SHA-256 supported by current Wisenet firmware."""
     if not challenge.lower().startswith('digest '):
@@ -98,7 +148,7 @@ class WisenetProfileClient:
                 connection.connect()
                 certificate = _cp_hashlib.sha256(connection.sock.getpeercert(binary_form=True)).hexdigest()
                 if self.certificate is not None and certificate != self.certificate:
-                    raise CameraProfileError('카메라 인증서가 변경되어 작업을 중단했습니다. IP 중복 여부를 확인하세요.')
+                    raise _CameraProfileDiagnosticError('카메라 인증서가 변경되어 작업을 중단했습니다. IP 중복 여부를 확인하세요.')
                 self.certificate = certificate
                 connection.request('GET', uri, headers=headers)
                 response = connection.getresponse()
@@ -108,22 +158,28 @@ class WisenetProfileClient:
             except CameraProfileError:
                 raise
             except (OSError, _cp_http.HTTPException):
-                raise CameraProfileError('카메라 HTTPS 설정 연결에 실패했습니다. IP·연결·HTTPS 서비스를 확인하세요.') from None
+                raise _CameraProfileDiagnosticError('카메라 HTTPS 설정 연결에 실패했습니다. IP·연결·HTTPS 서비스를 확인하세요.') from None
             finally:
                 connection.close()
             if status == 401:
                 if authenticated or attempt:
-                    raise CameraProfileError('카메라 인증이 거부되었습니다. 계정·암호·로그인 잠금을 확인하세요. 재시도하지 않았습니다.')
+                    raise _CameraProfileDiagnosticError('카메라 인증이 거부되었습니다. 계정·암호·로그인 잠금을 확인하세요. 재시도하지 않았습니다.')
                 self.challenge = challenge
                 continue
-            if status != 200:
-                raise CameraProfileError('카메라 설정 요청이 거부되었습니다 (HTTP {}).'.format(status))
             if len(raw) > 4 * 1024 * 1024:
-                raise CameraProfileError('카메라 설정 응답이 너무 큽니다.')
+                raise _CameraProfileDiagnosticError('카메라 설정 응답이 너무 큽니다.')
+            writing_profile = (path == '/stw-cgi/media.cgi' and (params or {}).get('msubmenu') in
+                               ('videoprofile', 'videoprofilepolicy') and (params or {}).get('action') in ('add', 'update', 'set'))
+            if writing_profile:
+                rejection = _camera_profile_response_error(status, raw.decode('utf-8-sig', errors='replace'))
+                if rejection:
+                    raise rejection
+            if status != 200:
+                raise _CameraProfileDiagnosticError('카메라 설정 요청이 거부되었습니다 (HTTP {}).'.format(status))
             try:
                 return raw.decode('utf-8-sig')
             except UnicodeError:
-                raise CameraProfileError('카메라 설정 응답을 읽을 수 없습니다.') from None
+                raise _CameraProfileDiagnosticError('카메라 설정 응답을 읽을 수 없습니다.') from None
         raise CameraProfileError('카메라 인증을 완료하지 못했습니다.')
 
 
@@ -203,62 +259,60 @@ def _camera_capabilities(cgis, attributes):
             'schema_sha256': _cp_hashlib.sha256((cgis + '\n' + attributes).encode()).hexdigest()}
 
 
-_CAMERA_PROFILE_COPY_KEYS = ('EncodingType', 'Resolution', 'FrameRate', 'Bitrate',
-    'RTPMulticastEnable', 'H264.BitrateControlType', 'H264.PriorityType', 'H264.GOVLength',
-    'H264.Profile', 'H264.EntropyCoding', 'H264.SmartCodecEnable', 'H264.DynamicFPSEnable',
-    'H264.MinDynamicFPS', 'H264.DynamicGOVEnable', 'H264.DynamicGOVLength',
-    'AudioInputEnable', 'ViewModeType', 'IsDigitalPTZProfile', 'IsFixedFrameRateProfile')
+def _camera_new_profile_name(profiles, profile):
+    # SUNAPI requires names to be unique; an unrelated profile may already be "4K".
+    base = '4K' if profile == '4' else 'HD'
+    used = {str(fields.get('Name', '')).strip().casefold() for fields in profiles.values()}
+    candidates = [base, base + '-' + profile]
+    candidates.extend(base + '-' + profile + '-' + str(number) for number in range(2, len(used) + 3))
+    return next(name for name in candidates if name.casefold() not in used)
 
 
 def _camera_profile_targets(snapshot):
     profiles, caps = snapshot['profiles'], snapshot['capabilities']
-    if ('2' not in profiles or profiles['2'].get('EncodingType') != 'H264'
-            or 'H264' not in caps['encodings'] or not {'3840x2160', '1280x720'}.issubset(caps['resolutions'])
+    if ('H264' not in caps['encodings'] or not {'3840x2160', '1280x720'}.issubset(caps['resolutions'])
             or not caps['fps'] or not caps['fps'][0] <= 15 <= 30 <= caps['fps'][1]
             or not caps['profile_range'] or not caps['profile_range'][0] <= 2 <= 4 <= caps['profile_range'][1]):
         raise CameraProfileError('이 카메라에서 H.264 프로파일 2·4와 HD 15fps·4K 30fps 지원을 확인하지 못했습니다.')
     required = {'EncodingType', 'Resolution', 'FrameRate', 'Bitrate', 'H264.GOVLength'}
     if not required.issubset(caps['parameters']):
         raise CameraProfileError('필요한 카메라 프로파일 변경 기능을 확인하지 못했습니다.')
-    if '4' not in profiles and not caps['profile_add_by_index']:
-        raise CameraProfileError('이 카메라는 4번 프로파일을 지정해서 생성할 수 없습니다.')
-    if ('4' in profiles and profiles['4'].get('IsFixedProfile') == 'True'
-            and profiles['4'].get('EncodingType') != 'H264'):
-        raise CameraProfileError('4번이 다른 코덱의 고정 프로파일이어서 자동 변경할 수 없습니다.')
-    choose = lambda resolution, fps: next((fields for fields in profiles.values()
-        if fields.get('EncodingType') == 'H264' and fields.get('Resolution') == resolution
-        and fields.get('FrameRate') == fps), None)
+    missing = [profile for profile in ('4', '2') if profile not in profiles]
+    if missing and not caps['profile_add_by_index']:
+        raise CameraProfileError('이 카메라는 없는 프로파일 번호(' + ', '.join(missing) + ')를 지정해서 생성할 수 없습니다.')
+    try:
+        maximum = int(caps.get('max_profile') or 0)
+    except (TypeError, ValueError):
+        maximum = 0
+    if missing and maximum > 0 and len(profiles) + len(missing) > maximum:
+        raise CameraProfileError('카메라의 프로파일 개수 한도로 2·4번을 추가할 수 없습니다. 다른 프로파일은 삭제하지 않았습니다.')
     warnings = []
     targets = {}
     for profile, resolution, fps, bitrate, gov in (('4', '3840x2160', '30', 8192, '60'), ('2', '1280x720', '15', 1024, '30')):
-        source = choose(resolution, fps)
-        existing_source = source is not None
-        source = source or profiles['2']
-        target = {key: source[key] for key in _CAMERA_PROFILE_COPY_KEYS
-                  if key in source and key in caps['parameters']}
-        target.update(EncodingType='H264', Resolution=resolution, FrameRate=fps)
-        if not existing_source:
-            # Generic camera minimum bitrates can depend on its active resolution.
-            # Honor advertised limits instead of assuming the tested model's 720p limit.
-            bounds = caps['bitrate']
-            if len(bounds) != 2 or not caps['gov'] or not caps['gov'][0] <= int(gov) <= caps['gov'][1]:
-                raise CameraProfileError('새 프로파일의 비트레이트·GOV 지원 범위를 확인하지 못했습니다.')
-            target['Bitrate'] = str(max(bounds[0], min(bitrate, bounds[1])))
-            target['H264.GOVLength'] = gov
-            for key in ('H264.SmartCodecEnable', 'H264.DynamicFPSEnable', 'H264.DynamicGOVEnable'):
-                if key in caps['parameters']:
-                    target[key] = 'False'
-            warnings.append('{}번은 카메라 지원 범위에 맞춰 {} · {}fps · {}kbps 설정을 생성합니다.'.format(profile, resolution, fps, target['Bitrate']))
-        if profile == '4' and profiles.get('4', {}).get('IsFixedProfile') != 'True':
+        existing = profiles.get(profile, {})
+        if existing.get('IsFixedProfile') == 'True' and existing.get('EncodingType') != 'H264':
+            raise CameraProfileError(profile + '번이 다른 코덱의 고정 프로파일이어서 H.264로 변경할 수 없습니다.')
+        bounds = caps['bitrate']
+        if (len(bounds) != 2 or bounds[0] > bounds[1] or not caps['gov']
+                or not caps['gov'][0] <= int(gov) <= caps['gov'][1]):
+            raise CameraProfileError('프로파일의 비트레이트·GOV 지원 범위를 확인하지 못했습니다.')
+        # Only send the requested preset fields. Unrelated profiles and optional
+        # multicast/audio/view-mode fields must not become a configuration source.
+        target = dict(EncodingType='H264', Resolution=resolution, FrameRate=fps,
+                      Bitrate=str(max(bounds[0], min(bitrate, bounds[1]))))
+        target['H264.GOVLength'] = gov
+        for key in ('H264.SmartCodecEnable', 'H264.DynamicFPSEnable', 'H264.DynamicGOVEnable'):
+            if key in caps['parameters']:
+                target[key] = 'False'
+        if profile in missing:
             if 'Name' not in caps['parameters']:
-                raise CameraProfileError('4번 프로파일 이름 설정을 지원하지 않습니다.')
-            target['Name'] = '4K'
-        if not required.issubset(target):
-            raise CameraProfileError('원본 H.264 프로파일의 필수 영상 설정이 누락되어 변경할 수 없습니다.')
+                raise CameraProfileError('새 프로파일의 이름 설정을 지원하지 않습니다.')
+            target['Name'] = _camera_new_profile_name(profiles, profile)
+            warnings.append('{}번을 {} 이름으로 먼저 생성한 뒤 영상 설정을 적용합니다.'.format(profile, target['Name']))
         targets[profile] = target
     if '4' in profiles and any(profiles['4'].get(key) != value for key, value in targets['4'].items()):
         warnings.append('현재 4번 프로파일을 사용하는 수신 장비도 변경된 4K 영상을 받습니다.')
-    if any(profiles['2'].get(key) != value for key, value in targets['2'].items()):
+    if '2' in profiles and any(profiles['2'].get(key) != value for key, value in targets['2'].items()):
         warnings.append('현재 2번 프로파일을 사용하는 수신 장비는 HD 영상으로 바뀝니다.')
     return targets, warnings
 
@@ -276,6 +330,18 @@ def _camera_private_json(path, value):
     finally:
         if temp.exists():
             temp.unlink()
+
+
+def _camera_verify_profile(after, expected, profile, wanted):
+    if profile not in after:
+        raise _CameraProfileDiagnosticError(profile + '번 프로파일이 재조회 목록에 없습니다.')
+    if set(after) != set(expected) | {profile}:
+        raise _CameraProfileDiagnosticError('요청한 번호 외의 프로파일 목록이 변경되어 후속 변경을 중단했습니다.')
+    if any(after.get(key) != value for key, value in expected.items() if key != profile):
+        raise _CameraProfileDiagnosticError('다른 번호의 프로파일 값이 변경되어 후속 변경을 중단했습니다.')
+    mismatch = [key for key, value in wanted.items() if after[profile].get(key) != value]
+    if mismatch:
+        raise _CameraProfileDiagnosticError(profile + '번 저장 후 요청과 다른 항목: ' + ', '.join(mismatch))
 
 
 class CameraProfileManager:
@@ -377,48 +443,81 @@ class CameraProfileManager:
             journal_path = directory / 'backup-and-result.json'
             _camera_private_json(journal_path, journal)
             expected_profiles, expected_policy = before['profiles'], before['policy']
+            stage, active_profile = '준비', None
             try:
                 for change in entry['changes']:
                     profile, wanted = change['profile'], change['settings']
-                    step = {'profile': profile, 'action': change['action'], 'attempted': True, 'verified': False}
-                    journal['steps'].append(step)
-                    _camera_private_json(journal_path, journal)
-                    client.get('/stw-cgi/media.cgi', dict(msubmenu='videoprofile', action=change['action'], Channel='0', Profile=profile, **wanted))
-                    after = _camera_profile_rows(client.get('/stw-cgi/media.cgi', {'msubmenu': 'videoprofile', 'action': 'view'}))
-                    if (set(after) != set(expected_profiles) | {profile}
-                            or any(after[profile].get(key) != value for key, value in wanted.items())
-                            or any(after.get(key) != value for key, value in expected_profiles.items() if key != profile)):
-                        raise CameraProfileError('저장 후 프로파일 값이 예상과 달라 후속 변경을 중단했습니다.')
-                    expected_profiles = after
-                    step.update(verified=True, after_profiles=after)
-                    _camera_private_json(journal_path, journal)
+                    active_profile = profile
+                    if change['action'] == 'add':
+                        # Firmware can reject optional encoder fields during add.
+                        # Create the requested number with only the required fields,
+                        # verify that number, then configure it with update.
+                        stage = '프로파일 생성 요청'
+                        create = {key: wanted[key] for key in ('Name', 'EncodingType')}
+                        step = {'profile': profile, 'action': 'add', 'attempted': True, 'verified': False}
+                        journal['steps'].append(step)
+                        _camera_private_json(journal_path, journal)
+                        reply = client.get('/stw-cgi/media.cgi', dict(msubmenu='videoprofile', action='add', Channel='0', Profile=profile, **create))
+                        _camera_profile_write_ack(reply, profile)
+                        stage = '프로파일 생성 검증'
+                        after = _camera_profile_rows(client.get('/stw-cgi/media.cgi', {'msubmenu': 'videoprofile', 'action': 'view'}))
+                        step['after_profiles'] = after
+                        _camera_verify_profile(after, expected_profiles, profile, create)
+                        expected_profiles = after
+                        step['verified'] = True
+                        _camera_private_json(journal_path, journal)
+                    if any(expected_profiles[profile].get(key) != value for key, value in wanted.items()):
+                        stage = '프로파일 영상 설정 요청'
+                        step = {'profile': profile, 'action': 'update', 'attempted': True, 'verified': False}
+                        journal['steps'].append(step)
+                        _camera_private_json(journal_path, journal)
+                        settings = {key: value for key, value in wanted.items() if key != 'Name'}
+                        reply = client.get('/stw-cgi/media.cgi', dict(msubmenu='videoprofile', action='update', Channel='0', Profile=profile, **settings))
+                        _camera_profile_write_ack(reply)
+                        stage = '프로파일 영상 설정 검증'
+                        after = _camera_profile_rows(client.get('/stw-cgi/media.cgi', {'msubmenu': 'videoprofile', 'action': 'view'}))
+                        step['after_profiles'] = after
+                        _camera_verify_profile(after, expected_profiles, profile, wanted)
+                        expected_profiles = after
+                        step['verified'] = True
+                        _camera_private_json(journal_path, journal)
                 if entry['default_profile4'] and expected_policy['Channel.0.DefaultProfile'] != '4':
+                    stage, active_profile = '기본 프로파일 설정 요청', None
                     step = {'policy': 'DefaultProfile', 'attempted': True, 'verified': False}
                     journal['steps'].append(step)
                     _camera_private_json(journal_path, journal)
-                    client.get('/stw-cgi/media.cgi', {'msubmenu': 'videoprofilepolicy', 'action': 'set', 'Channel': '0', 'DefaultProfile': '4'})
+                    reply = client.get('/stw-cgi/media.cgi', {'msubmenu': 'videoprofilepolicy', 'action': 'set', 'Channel': '0', 'DefaultProfile': '4'})
+                    _camera_profile_write_ack(reply)
+                    stage = '기본 프로파일 설정 검증'
                     policy = _camera_policy(client.get('/stw-cgi/media.cgi', {'msubmenu': 'videoprofilepolicy', 'action': 'view'}))
                     wanted_policy = dict(expected_policy, **{'Channel.0.DefaultProfile': '4'})
                     if policy != wanted_policy:
-                        raise CameraProfileError('저장 후 기본 프로파일 정책이 예상과 다릅니다.')
+                        raise _CameraProfileDiagnosticError('저장 후 기본 프로파일 정책이 예상과 다릅니다.')
                     expected_policy = policy
                     step['verified'] = True
                     _camera_private_json(journal_path, journal)
+                stage, active_profile = '최종 장비·설정 검증', None
                 final = self._snapshot(client)
                 if (final['profiles'] != expected_profiles or final['policy'] != expected_policy
                         or final['identity'] != before['identity'] or final['certificate_sha256'] != before['certificate_sha256']):
-                    raise CameraProfileError('최종 카메라 설정 확인에 실패했습니다.')
+                    raise _CameraProfileDiagnosticError('최종 카메라 설정·장비 식별·인증서 확인에 실패했습니다.')
                 journal.update(complete=True, after=final)
                 _camera_private_json(journal_path, journal)
-            except Exception:
-                journal['error'] = '적용 또는 검증 실패. 자동 재시도·자동 원복하지 않았습니다.'
+            except Exception as exc:
+                reason = (str(exc) if type(exc) is _CameraProfileDiagnosticError else
+                          '통신 또는 백업 파일 처리 오류' if isinstance(exc, (OSError, _cp_http.HTTPException)) else
+                          '적용 또는 검증 중 오류가 발생했습니다.')
+                journal['failure'] = {'stage': stage, 'profile': active_profile, 'reason': reason}
+                journal['error'] = reason + ' 자동 재시도·자동 원복하지 않았습니다.'
                 try:
                     _camera_private_json(journal_path, journal)
                 except OSError:
                     # A full/disconnected backup disk must not hide the warning
                     # that the camera may already have accepted a prior step.
                     pass
-                raise CameraProfileError('카메라 변경을 완료하지 못했습니다. 일부 단계는 적용됐을 수 있습니다. 백업·결과: ' + str(journal_path)) from None
+                location = (active_profile + '번 ' if active_profile else '') + stage
+                raise CameraProfileError('카메라 변경을 완료하지 못했습니다. 일부 단계는 적용됐을 수 있습니다. 실패 단계: ' +
+                                         location + '. 원인: ' + reason + ' 백업·결과: ' + str(journal_path)) from None
             return {'ok': True, 'camera': entry['camera'], 'host': entry['host'], 'profiles': final['profiles'],
                     'policy': final['policy'], 'backup': str(journal_path),
                     'message': '2번 HD·4번 4K 설정을 확인했습니다. 녹화 주소 변경은 별도 적용하세요.'}

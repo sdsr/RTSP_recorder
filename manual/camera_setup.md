@@ -87,6 +87,8 @@ bash tools/setup_pg_abs08041402.sh
 
 한 번에 붙여넣는 전체 내용은 [setup_pg_abs08041402_paste.txt](setup_pg_abs08041402_paste.txt)에 있습니다. 스크립트는 IP·계정·방향 설정을 바꾸지 않습니다. 작업 전 연결되지 않는 카메라는 건너뛰며, 작업 중 연결이 끊긴 카메라는 확인 필요로 표시하고 나머지를 계속 처리합니다.
 
+**프로필 생성·수정 보완은 `record.py` 본체에도 포함되므로, 설정 스크립트와 `record.py`를 함께 업데이트해야 합니다.** 1·2번 선택 시 본체 버전을 확인하며, 구버전이면 카메라 변경 전에 안내합니다. 3번 줌·초점 전용 실행은 프로필을 변경하지 않습니다. 프로필 처리 방식과 실패 단계 표시는 [실시간·프로필 안내](live_view_and_profiles.md)를 참고하세요.
+
 조회된 장비는 `Absolute.Zoom=False`, `Query.Zoom=False`, `Continuous.Zoom=True`, `Continuous.ZoomSpeed=True`, `DigitalZoom=False`였습니다. 이 경우 각 카메라의 지원 정보를 다시 읽고 `ptzcontrol/continuous`의 최대 양수 속도(조회 장비는 `Zoom=4`, `NormalizedSpeed=False`)로 망원 방향을 구동합니다. `image/focus`의 `Zoom=100`은 최대 배율 설정으로 취급하지 않습니다.
 
 기본 구동 시간은 총 30초입니다. 카메라가 광고한 `Duration` 범위 내에서 최대 10초씩 나누어 요청하고, 마지막에는 `Zoom=0`으로 정지한 뒤 2초 기다려 `image/focus`, `Mode=SimpleFocus`를 요청합니다. 자동 초점 요청 이후에는 5초 기다립니다. 구동 시간을 바꾸려면 스크립트 상단 `ZOOM_SECONDS`를 1~60초 정수로 지정합니다. 이 값은 구동 시간이며 배율이 아닙니다. 장비의 `AutoFocus=False`는 지속 자동 초점을 지원하지 않는다는 뜻이며, 여기서는 지원된 일회 자동 초점 `SimpleFocus`를 사용합니다.

@@ -120,6 +120,19 @@ class FieldBatchTests(unittest.TestCase):
         self.assertIn('렌즈 요청 미완료 · 확인 필요: ' + self.ips[1], self.log.getvalue())
         self.assertIn('줌 구동·정지 및 자동 초점 요청 수락: ' + ', '.join([self.ips[0], *self.ips[2:]]), self.log.getvalue())
 
+    def test_old_recorder_blocks_profile_setup_before_camera_access(self):
+        with mock.patch.object(record, 'CAMERA_PROFILE_PRESET_VERSION', 0):
+            with self.assertRaisesRegex(SystemExit, 'record.py'):
+                self.run_batch()
+        self.assertEqual(self.visited, [])
+        self.assertTrue(all(not camera.writes for camera in self.devices.values()))
+
+    def test_lens_only_still_works_with_old_profile_module(self):
+        with mock.patch.object(record, 'CAMERA_PROFILE_PRESET_VERSION', 0):
+            self.run_batch(choice='3')
+        self.assertEqual(self.visited, self.ips)
+        self.assertTrue(all(not camera.writes for camera in self.devices.values()))
+
 
 if __name__ == '__main__':
     unittest.main()
